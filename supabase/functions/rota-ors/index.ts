@@ -2,16 +2,29 @@
 // A chave do serviço fica só aqui, no servidor (Secret ORS_API_KEY) — nunca no navegador.
 //
 // Deploy: Supabase -> Edge Functions -> Deploy new function -> nome "rota-ors" -> colar este código.
-//   "Verify JWT" LIGADO (padrão): só quem está logado no app chama esta função.
+//   A própria função confere o login e se a pessoa é usuária do Rota (não depende só do "Verify JWT").
 // Secret (Edge Functions -> Secrets):  ORS_API_KEY = a chave do OpenRouteService.
 //
 // Duas ações (corpo JSON):
 //   { "tipo": "matriz", "locais": [[lng,lat], ...] }  -> tempos (s) e distâncias (m) entre todos os pontos
 //   { "tipo": "rota",   "locais": [[lng,lat], ...] }  -> traçado pelas ruas, na ordem dada
 
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+
 const KEY = Deno.env.get("ORS_API_KEY") ?? "";
 const ORS = "https://api.openrouteservice.org";
 const MAX_LOCAIS = 30;
+const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+
+// só usuário logado e com perfil no Rota pode gastar a cota do OpenRouteService
+async function usuarioDoRota(req: Request): Promise<boolean> {
+  const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!jwt) return false;
+  const { data } = await admin.auth.getUser(jwt);
+  if (!data?.user) return false;
+  const { data: p } = await admin.from("rota_perfis").select("id").eq("id", data.user.id).maybeSingle();
+  return !!p;
+}
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -51,6 +64,7 @@ function msgErro(status: number): string {
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
+    if (!(await usuarioDoRota(req))) return resp({ ok: false, msg: "Entre na sua conta para calcular a rota." });
     if (!KEY) return resp({ ok: false, msg: "Chave do OpenRouteService não configurada (Secret ORS_API_KEY)." });
     const b = await req.json().catch(() => ({}));
     if (!locaisValidos(b?.locais)) return resp({ ok: false, msg: "Pontos inválidos." });
